@@ -29,6 +29,8 @@ def list_entries(
     status: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     size: int = Query(default=20, ge=1, le=200),
+    project: str | None = Query(default=None),
+    exclude_status: str | None = Query(default=None),
 ) -> PageResult[dict]:
     service = require_service(module)
     filters = {
@@ -36,8 +38,16 @@ def list_entries(
         for key, value in request.query_params.items()
         if key in service.LIST_FIELDS and value.strip()
     }
+    scope = project
+    if not scope:
+        for alias in ("所属项目", "项目", "项目名称"):
+            value = request.query_params.get(alias)
+            if value and value.strip():
+                scope = value.strip()
+                break
     items, total = service.list_entries(
-        filters=filters, keyword=keyword, status=status, page=page, size=size)
+        filters=filters, keyword=keyword, status=status, page=page, size=size,
+        project=scope, exclude_status=exclude_status)
     return PageResult(items=items, total=total, page=page, size=size)
 
 
@@ -47,6 +57,7 @@ def export_entries(
     request: Request,
     keyword: str | None = Query(default=None),
     status: str | None = Query(default=None),
+    project: str | None = Query(default=None),
 ) -> StreamingResponse:
     service = require_service(module)
     filters = {
@@ -54,8 +65,16 @@ def export_entries(
         for key, value in request.query_params.items()
         if key in service.LIST_FIELDS and value.strip()
     }
+    scope = project
+    if not scope:
+        for alias in ("所属项目", "项目", "项目名称"):
+            value = request.query_params.get(alias)
+            if value and value.strip():
+                scope = value.strip()
+                break
     items, _ = service.list_entries(
-        filters=filters, keyword=keyword, status=status, page=1, size=1_000_000)
+        filters=filters, keyword=keyword, status=status, page=1, size=1_000_000,
+        project=scope)
     output = io.StringIO()
     output.write("\ufeff")
     writer = csv.writer(output, lineterminator="\n")
@@ -94,5 +113,5 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    entry, message = service.run_action(entry_id, payload.action.strip(), payload.remark)
     return ActionResult(ok=entry is not None, message=message, entry=entry)

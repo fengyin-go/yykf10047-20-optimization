@@ -77,3 +77,51 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 实验结论：项目归属筛选与跨页批量送审
+
+`conclusion` 模块在通用资源接口之外，新增了一条项目化送审工作流
+（后端 `app/services/conclusion.py` + `app/routers/conclusion_workflow.py`
++ `app/workflow_store.py`，前端 `frontend/src/views/ConclusionView.vue`）：
+
+- 结论新增 `所属项目`、`结论简称` 字段。项目 X / Y 即使登记相同简称，
+  `GET /api/conclusion?project=X&keyword=<简称>` 也只返回 X 的报告；
+  `project` 同时兼容 `所属项目`、`项目`、`project_name` 传参和项目编号。
+- 结论列表默认按 `updated_at/created_at + id` 倒序，迟到的更新登记后排到页首；
+  但跨页选择一律以结论内部 `id` / 报告编号（`结论编号`）为准，页序变化不影响原选择。
+- 选择会话、批次回执、项目审阅台账持久化在同一 SQLite 库的
+  `conclusion_selections` / `conclusion_batches` / `conclusion_ledger` 表。
+- 每次动作都会写入结论行内 `history`（登记、动作、状态流转、时间）。
+
+主要接口（均在 `/api/conclusion` 前缀下，工作流路由先于通用资源路由注册）：
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/project-options` | 可打开的项目清单及各状态结论计数 |
+| GET | `/project-summary?project=X` | 项目待审清单（草稿/待确认/已确认/已撤回分组与 id 列表） |
+| POST | `/selection` | 保存跨页选择 `{project, ids, query, selection_id}`，并按实际编号回查 |
+| GET | `/selection/{selection_id}` | 恢复选择会话，返回每条当前状态分类（可继续/已撤回/…） |
+| POST | `/batches`（别名 `/batch-submit`） | 按 `ids` 或 `report_nos` 批量送审，返回逐项回执并同步台账 |
+| GET | `/batches`、`/batches/{id}`（别名 `/receipts`） | 回执列表 / 详情（含实时核对） |
+| POST | `/batches/{id}/resume` | 中断恢复：按原编号重新核对并续处理可继续项 |
+| GET | `/ledger?project=X` | 项目审阅台账 |
+| GET | `/history/{id}`、`/{id}/history` | 单条结论的操作历史 |
+
+通用查询方式保持兼容：`GET /api/conclusion?结论编号=CONC-0001`、
+`?keyword=CONC-0001`、`?status=已撤回`、`?exclude_status=已撤回`、`page/size`
+以及 `POST /api/conclusion/{id}/actions` 单条动作均不变。
+
+验收剧本的端到端核对脚本（标准库实现，自带登记/撤回/插入页首/回执/恢复全流程断言）：
+
+```bash
+# 先启动后端（默认 127.0.0.1:8000），然后：
+python3 verify/e2e_scenario.py http://127.0.0.1:8000
+```
+
+领域测试：`cd backend && .venv/bin/pytest tests/test_conclusion_workflow.py -q`。
+
+前端访问 `/conclusion`（侧边栏「实验结论」）即进入项目送审工作台：
+顶部选择/打开项目 → 分页表勾选（跨页保留在右侧选择篮，localStorage 与服务端会话双备份）
+→ 「批量送审所选 N 条」→ 回执弹窗查看每项结果；撤回项可直接打开历史、
+按回执原查询回到原项目重新挑选合法报告；右侧另有项目待审清单、送审回执与审阅台账。
+

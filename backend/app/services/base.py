@@ -1,9 +1,14 @@
 """模块服务基类：共享查询、登记、动作和统计骨架，业务差异留在各模块文件。"""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from app.store import store
+
+
+def timestamp() -> str:
+    return datetime.now().isoformat(timespec="seconds")
 
 
 class BaseModuleService:
@@ -24,6 +29,8 @@ class BaseModuleService:
         status: str | None = None,
         page: int = 1,
         size: int = 20,
+        project: str | None = None,
+        exclude_status: str | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         rows = list(store.rows(self.MODULE))
         for field, expected in (filters or {}).items():
@@ -37,6 +44,9 @@ class BaseModuleService:
             rows = [row for row in rows if keyword.casefold() in str(row.get(field, "")).casefold()]
         if status:
             rows = [row for row in rows if row.get("status") == status]
+        if exclude_status:
+            excluded = {item.strip() for item in str(exclude_status).split(",") if item.strip()}
+            rows = [row for row in rows if row.get("status") not in excluded]
         total = len(rows)
         start = (page - 1) * size
         return rows[start:start + size], total
@@ -61,15 +71,26 @@ class BaseModuleService:
         entry["status"] = self.STATUS_ORDER[0]
         entry["pending"] = True
         entry["abnormal"] = False
+        ts = timestamp()
+        entry["created_at"] = ts
+        entry["updated_at"] = ts
+        entry["history"] = [
+            {"at": ts, "action": "登记", "from": "", "to": entry["status"],
+             "message": "记录登记入库"}
+        ]
         rows.append(entry)
         self.after_create(entry)
         return entry, []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def run_action(
+        self, entry_id: int, action: str, remark: str | None = None
+    ) -> tuple[dict[str, Any] | None, str]:
         with store.edit(self.MODULE):
-            return self._run_action(entry_id, action)
+            return self._run_action(entry_id, action, remark)
 
-    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def _run_action(
+        self, entry_id: int, action: str, remark: str | None = None
+    ) -> tuple[dict[str, Any] | None, str]:
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
             return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
@@ -84,9 +105,20 @@ class BaseModuleService:
             if any(row.get(field) == entry[field] and row['status'] == hold['source_status']
                    for row in store.rows(hold['source'])):
                 return None, hold['message']
+        from_status = entry.get("status", "")
+        ts = timestamp()
         entry["status"] = target
         entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
         entry["abnormal"] = action in self.NEGATIVE_ACTIONS
+        entry["updated_at"] = ts
+        history = entry.setdefault("history", [])
+        history.append({
+            "at": ts,
+            "action": action,
+            "from": from_status,
+            "to": target,
+            "message": (remark or f"{self.ENTITY}执行「{action}」"),
+        })
         self.after_action(entry, action)
         return entry, f"{self.ENTITY}已{action}"
 
